@@ -253,6 +253,17 @@ export async function startWebServer(
     return services.noaaService.getForecastDiscussion(latitude, longitude);
   }
 
+  // Atmospheric Sounding (Skew-T profile: Open-Meteo model or IEM RAOB weather balloon)
+  async function getSounding(params: URLSearchParams) {
+    const latitude = parseCoordinate(params.get('latitude'), 'latitude', validateLatitude);
+    const longitude = parseCoordinate(params.get('longitude'), 'longitude', validateLongitude);
+    const source = (params.get('source') ?? 'model') as import('../types/sounding.js').SoundingSource;
+    const model = (params.get('model') ?? 'auto') as import('../types/sounding.js').SoundingModelId;
+    const time = params.get('time') ?? undefined;
+    const station = params.get('station') ?? undefined;
+    return services.soundingService.getSounding({ latitude, longitude, source, model, time, station });
+  }
+
   // Climate explorer: the full daily record for a point plus its climatology
   async function getClimate(params: URLSearchParams) {
     const latitude = parseCoordinate(params.get('latitude'), 'latitude', validateLatitude);
@@ -356,6 +367,10 @@ export async function startWebServer(
       }
       if (req.method === 'GET' && path === '/api/forecast-discussion') {
         sendJson(res, 200, await getForecastDiscussion(url.searchParams));
+        return;
+      }
+      if (req.method === 'GET' && path === '/api/sounding') {
+        sendJson(res, 200, await getSounding(url.searchParams));
         return;
       }
     }

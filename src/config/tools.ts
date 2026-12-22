@@ -19,6 +19,13 @@ export type ToolName =
   | 'get_forecast_nomads'
   | 'get_model_comparison_forecast'
   | 'get_forecast_discussion'
+  | 'get_sounding'
+  | 'get_ensemble_forecast'
+  | 'get_surface_observations'
+  | 'get_spc_outlooks'
+  | 'get_forecast_briefing'
+  | 'log_forecast'
+  | 'verify_forecasts'
   | 'get_current_conditions'
   | 'get_alerts'
   | 'get_historical_weather'
@@ -87,6 +94,13 @@ const TOOL_PRESETS: Record<string, ToolName[]> = {
     'get_forecast_nomads',
     'get_model_comparison_forecast',
     'get_forecast_discussion',
+    'get_sounding',
+    'get_ensemble_forecast',
+    'get_surface_observations',
+    'get_spc_outlooks',
+    'get_forecast_briefing',
+    'log_forecast',
+    'verify_forecasts',
     'get_current_conditions',
     'get_alerts',
     'get_historical_weather',
@@ -119,6 +133,16 @@ const TOOL_ALIASES: Record<string, ToolName> = {
   'models': 'get_model_comparison_forecast',
   'afd': 'get_forecast_discussion',
   'discussion': 'get_forecast_discussion',
+  'sounding': 'get_sounding',
+  'skewt': 'get_sounding',
+  'raob': 'get_sounding',
+  'ensemble': 'get_ensemble_forecast',
+  'plumes': 'get_ensemble_forecast',
+  'surface': 'get_surface_observations',
+  'upwind': 'get_surface_observations',
+  'spc': 'get_spc_outlooks',
+  'briefing': 'get_forecast_briefing',
+  'journal': 'verify_forecasts',
   'current': 'get_current_conditions',
   'conditions': 'get_current_conditions',
   'alerts': 'get_alerts',
@@ -261,6 +285,13 @@ function isToolName(name: string): name is ToolName {
     'get_forecast_nomads',
     'get_model_comparison_forecast',
     'get_forecast_discussion',
+    'get_sounding',
+    'get_ensemble_forecast',
+    'get_surface_observations',
+    'get_spc_outlooks',
+    'get_forecast_briefing',
+    'log_forecast',
+    'verify_forecasts',
     'get_current_conditions',
     'get_alerts',
     'get_historical_weather',

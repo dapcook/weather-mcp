@@ -546,6 +546,28 @@
   .afd-jargon-exp { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
   .afd-jargon-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
 
+  /* ---------- sounding (Skew-T & Hodograph) ---------- */
+  .snd-controls { margin-top: 12px; padding: 8px 10px; background: var(--panel-2); border-radius: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .snd-controls .loc { margin: 0; padding: 0; background: none; border-radius: 0; gap: 8px; flex: 1 1 480px; }
+  .snd-controls .field label.name { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .snd-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .snd-form:has(.coords:not([hidden])) { flex-basis: 100%; }
+  .snd-form .coords { order: 3; flex-basis: 100%; padding: 8px; }
+  .snd-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0; }
+  .snd-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(270px, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 920px) { .snd-grid { grid-template-columns: 1fr; } }
+  .snd-card { position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .snd-card svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .snd-card text { fill: var(--muted); font-size: 10px; font-family: inherit; }
+  .snd-indices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .snd-idx { background: var(--panel-2); border-radius: 7px; padding: 7px 9px; }
+  .snd-idx .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  .snd-idx .v { font-size: 14.5px; font-weight: 650; color: var(--text); }
+  .snd-notes { background: var(--panel-2); border-radius: 8px; padding: 11px 13px; margin-top: 10px; font-size: 12.5px; line-height: 1.5; }
+  .snd-notes h4 { margin: 0 0 6px; font-size: 13px; }
+  .snd-notes ul { margin: 0; padding-left: 18px; }
+  .snd-notes li + li { margin-top: 4px; }
+
   /* ---------- access token sign-in ---------- */
   .token-overlay {
     position: fixed; inset: 0; z-index: 20;
@@ -728,7 +750,7 @@
     const others = tools.filter((t) => !placed.has(t.name));
     if (others.length) groups.push(['Other', others]);
 
-    if (!needle || 'climate explorer history normals meteogram hourly forecast graph model discussion afd jargon'.split(' ').some((w) => needle.includes(w) || w.includes(needle))) {
+    if (!needle || 'climate explorer history normals meteogram hourly forecast graph model discussion afd jargon sounding skew-t hodograph raob'.split(' ').some((w) => needle.includes(w) || w.includes(needle))) {
       list.append(el('div', { class: 'group-label', text: 'Explorers' }));
       list.append(el('button', {
         class: 'tool-btn', type: 'button',
@@ -745,6 +767,11 @@
         'aria-current': currentView === 'discussion' ? 'true' : 'false',
         onclick: () => showDiscussionExplorer(),
       }, 'Forecast discussion', el('span', { class: 'tool-id', text: 'NWS reasoning + jargon decoder' })));
+      list.append(el('button', {
+        class: 'tool-btn', type: 'button',
+        'aria-current': currentView === 'sounding' ? 'true' : 'false',
+        onclick: () => showSoundingExplorer(),
+      }, 'Sounding (Skew-T)', el('span', { class: 'tool-id', text: 'vertical profile & hodograph' })));
     }
 
     for (const [label, members] of groups) {
@@ -1226,7 +1253,13 @@
           style: 'font-weight: 600;',
           onclick: () => showDiscussionExplorer(Number(lastArgs.latitude), Number(lastArgs.longitude)),
         }, '📖 Read NWS Discussion');
-        div.append(el('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;' }, mgBtn, afdBtn));
+        const sndBtn = el('button', {
+          class: 'btn small',
+          type: 'button',
+          style: 'font-weight: 600;',
+          onclick: () => showSoundingExplorer(Number(lastArgs.latitude), Number(lastArgs.longitude)),
+        }, '🎈 Sounding (Skew-T)');
+        div.append(el('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;' }, mgBtn, afdBtn, sndBtn));
       }
       div.innerHTML += renderMarkdown(lastMarkdown);
       enhanceRadarImages(div, lastArgs);
@@ -3614,6 +3647,491 @@
       el('div', { class: 'afd-grid' }, contentCol, glossaryCol));
   }
 
+  // ---------------------------------------------------------------------
+  // Atmospheric Sounding Explorer (Skew-T Log-P + Hodograph)
+  // ---------------------------------------------------------------------
+  const snd = {
+    data: null,
+    place: null,
+    source: store.get('weather-console:sounding:source') === 'observed' ? 'observed' : 'model',
+    model: store.get('weather-console:sounding:model') || 'auto',
+    time: null,
+    loading: false,
+  };
+
+  function showSoundingExplorer(initialLat, initialLon) {
+    current = null;
+    currentView = 'sounding';
+    $('#result-card').hidden = true;
+    store.set('weather-console:last-tool', 'sounding');
+    try { history.replaceState(null, '', '#sounding'); } catch { /* ignore */ }
+    renderToolList($('#tool-filter').value);
+    window.scrollTo({ top: 0 });
+
+    const saved = store.get('weather-console:sounding:args') || {};
+    if (initialLat !== undefined && initialLon !== undefined) {
+      saved.latitude = initialLat;
+      saved.longitude = initialLon;
+      snd.place = null;
+      snd.data = null;
+      snd.time = null;
+    } else if (saved.place) {
+      snd.place = saved.place;
+    }
+
+    const numField = (key, label, value) => {
+      const input = el('input', { id: `snd-${key.slice(0, 3)}`, name: key, type: 'number', step: 'any' });
+      if (Number.isFinite(Number(value)) && value !== null && value !== '') input.value = Number(Number(value).toFixed(4));
+      input.addEventListener('input', () => { snd.place = null; updateLocationSummary(); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadSounding(); });
+      return el('div', { class: 'field', 'data-key': key, 'data-kind': 'number' },
+        el('label', { class: 'name', for: input.id, text: label }), input);
+    };
+
+    const helper = buildLocationHelper({ latitude: {}, longitude: {} }, (pick) => {
+      snd.place = pick;
+      snd.time = null;
+      setTimeout(loadSounding, 0);
+    });
+
+    $('#tool-card').replaceChildren(
+      el('div', { class: 'tool-head' },
+        el('h2', { text: 'Atmospheric Sounding' }),
+        el('code', { text: 'Skew-T Log-P & Hodograph · Model + RAOB Weather Balloons' })),
+      el('div', { class: 'tool-desc' },
+        'Vertical profile of temperature (red), dewpoint (green), and wind barbs from the surface to 200 hPa, ' +
+        'paired with a 0–6 km hodograph and plain-English severe/winter cues.'),
+      el('div', { class: 'snd-controls' },
+        helper,
+        el('div', { class: 'snd-form' },
+          el('div', { class: 'coords', hidden: true },
+            numField('latitude', 'Latitude', saved.latitude !== undefined ? saved.latitude : 39.0115),
+            numField('longitude', 'Longitude', saved.longitude !== undefined ? saved.longitude : -94.2106)),
+          el('div', { class: 'field' },
+            el('button', { class: 'btn primary', type: 'button', id: 'snd-load', onclick: loadSounding }, el('span', { text: 'Load' }))))),
+      el('div', { id: 'snd-status' }),
+      el('div', { id: 'snd-body' }));
+    $('#tool-card').classList.remove('collapsed');
+
+    if (snd.place && snd.place.label && Number.isFinite(Number(snd.place.latitude))) {
+      pickedPlace = { label: snd.place.label, latitude: Number(Number(snd.place.latitude).toFixed(4)), longitude: Number(Number(snd.place.longitude).toFixed(4)) };
+    }
+    updateLocationSummary();
+
+    if (snd.data) renderSounding();
+    else loadSounding();
+  }
+
+  async function loadSounding() {
+    const lat = Number($('#snd-lat').value);
+    const lon = Number($('#snd-lon').value);
+    const status = $('#snd-status');
+    if (!$('#snd-lat').value.trim() || !$('#snd-lon').value.trim() || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+      status.replaceChildren(el('div', { class: 'hint', text: 'Pick a location or enter latitude and longitude.' }));
+      return;
+    }
+
+    store.set('weather-console:sounding:args', { latitude: lat, longitude: lon, place: snd.place });
+    snd.loading = true;
+    const loadBtn = $('#snd-load');
+    if (loadBtn) loadBtn.disabled = true;
+    status.replaceChildren(el('div', { class: 'status running' }, el('span', { class: 'spinner' }),
+      snd.source === 'observed' ? 'Fetching nearest NWS weather balloon (RAOB)…' : `Fetching ${snd.model.toUpperCase()} vertical sounding…`));
+
+    try {
+      const qs = new URLSearchParams({
+        latitude: String(lat),
+        longitude: String(lon),
+        source: snd.source,
+        model: snd.model,
+      });
+      if (snd.source === 'model' && snd.time) qs.set('time', snd.time);
+      const data = await api(`/api/sounding?${qs.toString()}`);
+      snd.data = data;
+      if (snd.source === 'model') snd.time = data.validTime;
+      status.replaceChildren();
+      renderSounding();
+    } catch (err) {
+      if (err instanceof AccessTokenRequired) return;
+      status.replaceChildren(el('div', { class: 'error-box', text: `Failed to load sounding: ${err.message}` }));
+    } finally {
+      snd.loading = false;
+      if (loadBtn) loadBtn.disabled = false;
+    }
+  }
+
+  function renderSounding() {
+    const body = $('#snd-body');
+    if (!body || !snd.data) return;
+    const d = snd.data;
+    const placeName = snd.place && snd.place.label
+      ? snd.place.label
+      : d.station ? `${d.station.id} (${d.station.name}, ${d.station.state})` : `${d.location.latitude.toFixed(2)}, ${d.location.longitude.toFixed(2)}`;
+
+    const srcBtns = [
+      ['model', 'Forecast Model'],
+      ['observed', 'Observed Balloon (RAOB)'],
+    ].map(([id, label]) => el('button', {
+      type: 'button',
+      'aria-pressed': String(snd.source === id),
+      onclick: () => {
+        snd.source = id;
+        snd.time = null;
+        store.set('weather-console:sounding:source', id);
+        loadSounding();
+      },
+    }, label));
+
+    const modelList = [
+      ['auto', 'Auto'],
+      ['ecmwf', 'ECMWF'],
+      ['gfs', 'GFS'],
+      ['hrrr', 'HRRR'],
+      ['nam', 'NAM'],
+      ['icon', 'ICON'],
+      ['gem', 'GEM'],
+    ];
+    const modelSelect = el('select', { 'aria-label': 'Sounding model' },
+      modelList.map(([id, label]) => el('option', { value: id, text: label })));
+    modelSelect.value = snd.model;
+    modelSelect.addEventListener('change', () => {
+      snd.model = modelSelect.value;
+      store.set('weather-console:sounding:model', snd.model);
+      loadSounding();
+    });
+
+    let timeControls = null;
+    if (d.source === 'model' && d.availableTimes && d.availableTimes.length > 0) {
+      const timeSelect = el('select', { 'aria-label': 'Forecast hour' },
+        d.availableTimes.map((t) => el('option', { value: t, text: t.replace('T', ' ') })));
+      timeSelect.value = d.validTime;
+      timeSelect.addEventListener('change', () => { snd.time = timeSelect.value; loadSounding(); });
+
+      const curIdx = d.availableTimes.indexOf(d.validTime);
+      const stepHour = (delta) => {
+        const nextIdx = Math.max(0, Math.min(d.availableTimes.length - 1, curIdx + delta));
+        if (nextIdx !== curIdx) {
+          snd.time = d.availableTimes[nextIdx];
+          loadSounding();
+        }
+      };
+      timeControls = el('span', { style: 'display:inline-flex;gap:4px;align-items:center;' },
+        el('button', { class: 'btn cx-arrow', type: 'button', text: '‹', disabled: curIdx <= 0, onclick: () => stepHour(-1) }),
+        timeSelect,
+        el('button', { class: 'btn cx-arrow', type: 'button', text: '›', disabled: curIdx >= d.availableTimes.length - 1, onclick: () => stepHour(1) }));
+    }
+
+    const skewCard = el('div', { class: 'snd-card' });
+    const hodoCard = el('div', { class: 'snd-card' });
+    const idx = d.indices;
+    const idxTile = (k, v) => el('div', { class: 'snd-idx' }, el('div', { class: 'k', text: k }), el('div', { class: 'v', text: v }));
+
+    const indicesGrid = el('div', { class: 'snd-indices' },
+      idxTile('CAPE', idx.capeJkg !== null ? `${Math.round(idx.capeJkg)} J/kg` : '—'),
+      idxTile('CIN (Cap)', idx.cinJkg !== null ? `${Math.round(idx.cinJkg)} J/kg` : '—'),
+      idxTile('0–6 km Shear', idx.shear0_6KmKt !== null ? `${idx.shear0_6KmKt} kt` : '—'),
+      idxTile('0–1 km SRH', idx.srh0_1Km !== null ? `${idx.srh0_1Km} m²/s²` : '—'),
+      idxTile('Freezing Lvl', idx.freezingLevelM !== null ? `${Math.round(idx.freezingLevelM * 3.28084).toLocaleString()} ft` : '—'),
+      idxTile('LCL (Cloud Base)', idx.lclM !== null ? `${Math.round(idx.lclM * 3.28084).toLocaleString()} ft` : '—'),
+      idxTile('700–500 Lapse', idx.lapseRate700_500 !== null ? `${idx.lapseRate700_500} °C/km` : '—'),
+      idxTile('PWAT', idx.pwatIn !== null ? `${idx.pwatIn.toFixed(2)} in` : '—'));
+
+    const notesBox = el('div', { class: 'snd-notes' },
+      el('h4', { text: 'What This Sounding Means' }),
+      d.interpretation.length
+        ? el('ul', {}, d.interpretation.map((n) => el('li', { text: n })))
+        : el('div', { class: 'hint', text: 'No notable severe or winter signals detected.' }));
+
+    body.replaceChildren(
+      el('div', { class: 'mg-place', style: 'margin-top: 14px;' },
+        el('strong', { text: `${placeName} — ${d.sourceLabel}` }),
+        el('div', { class: 'mg-meta', text: `Valid: ${d.validTime} (${d.location.timezone})` + (d.station ? ` · Distance: ${d.station.distanceKm} km` : '') })),
+      el('div', { class: 'snd-toolbar' },
+        el('div', { class: 'seg', role: 'group', 'aria-label': 'Sounding source' }, srcBtns),
+        d.source === 'model' ? el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' }, modelSelect, timeControls) : null),
+      el('div', { class: 'snd-grid' },
+        skewCard,
+        el('div', {}, hodoCard, indicesGrid, notesBox)));
+
+    drawSkewTSvg(skewCard, d.levels);
+    drawHodographSvg(hodoCard, d.levels);
+  }
+
+  function drawSkewTSvg(container, levels) {
+    const W = 640, H = 500;
+    const ml = 46, mr = 64, mt = 18, mb = 32;
+    const pw = W - ml - mr;
+    const ph = H - mt - mb;
+    const pMin = 200, pMax = 1000;
+    const tMin = -45, tMax = 40;
+    const skew = 0.85; // x shift across full plot height per °C
+
+    const yForP = (p) => {
+      const clamped = Math.max(pMin, Math.min(pMax, p));
+      return mt + ((Math.log(clamped) - Math.log(pMin)) / (Math.log(pMax) - Math.log(pMin))) * ph;
+    };
+    const xForTP = (tC, p) => {
+      const yNorm = (yForP(pMax) - yForP(p)) / ph; // 0 at bottom, 1 at top
+      const tNorm = (tC - tMin) / (tMax - tMin);
+      return ml + (tNorm + skew * yNorm * 0.65) * pw;
+    };
+
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Skew-T Log-P vertical atmospheric profile');
+
+    // Clip rect for skewed lines
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    const clip = document.createElementNS(SVG_NS, 'clipPath');
+    clip.setAttribute('id', 'skewt-clip');
+    const clipRect = document.createElementNS(SVG_NS, 'rect');
+    clipRect.setAttribute('x', String(ml)); clipRect.setAttribute('y', String(mt));
+    clipRect.setAttribute('width', String(pw)); clipRect.setAttribute('height', String(ph));
+    clip.append(clipRect);
+    defs.append(clip);
+    svg.append(defs);
+
+    const bg = document.createElementNS(SVG_NS, 'rect');
+    bg.setAttribute('x', String(ml)); bg.setAttribute('y', String(mt));
+    bg.setAttribute('width', String(pw)); bg.setAttribute('height', String(ph));
+    bg.setAttribute('fill', 'var(--panel-2)'); bg.setAttribute('fill-opacity', '0.3');
+    bg.setAttribute('stroke', 'var(--border)');
+    svg.append(bg);
+
+    const gridGroup = document.createElementNS(SVG_NS, 'g');
+    gridGroup.setAttribute('clip-path', 'url(#skewt-clip)');
+
+    // Skewed isotherms (-80 to +50 C)
+    for (let t = -80; t <= 50; t += 10) {
+      const x1 = xForTP(t, pMax);
+      const y1 = yForP(pMax);
+      const x2 = xForTP(t, pMin);
+      const y2 = yForP(pMin);
+      const line = document.createElementNS(SVG_NS, 'line');
+      line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+      line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+      if (t === 0) {
+        line.setAttribute('stroke', '#3b82f6');
+        line.setAttribute('stroke-width', '1.4');
+        line.setAttribute('stroke-dasharray', '5 3');
+      } else {
+        line.setAttribute('stroke', 'var(--border)');
+        line.setAttribute('stroke-width', '0.9');
+      }
+      gridGroup.append(line);
+    }
+
+    // Horizontal isobars
+    const isobars = [1000, 925, 850, 700, 500, 400, 300, 250, 200];
+    isobars.forEach((p) => {
+      const y = yForP(p);
+      const line = document.createElementNS(SVG_NS, 'line');
+      line.setAttribute('x1', String(ml)); line.setAttribute('x2', String(ml + pw));
+      line.setAttribute('y1', String(y)); line.setAttribute('y2', String(y));
+      line.setAttribute('stroke', 'var(--border)'); line.setAttribute('stroke-width', '0.9');
+      gridGroup.append(line);
+
+      const lbl = document.createElementNS(SVG_NS, 'text');
+      lbl.setAttribute('x', String(ml - 6)); lbl.setAttribute('y', String(y + 3.5));
+      lbl.setAttribute('text-anchor', 'end');
+      lbl.textContent = `${p}`;
+      svg.append(lbl);
+    });
+
+    // Bottom temperature labels
+    for (let t = -40; t <= 40; t += 10) {
+      const x = xForTP(t, pMax);
+      if (x >= ml && x <= ml + pw) {
+        const lbl = document.createElementNS(SVG_NS, 'text');
+        lbl.setAttribute('x', String(x)); lbl.setAttribute('y', String(H - 10));
+        lbl.setAttribute('text-anchor', 'middle');
+        lbl.textContent = `${t}°C`;
+        svg.append(lbl);
+      }
+    }
+
+    // Temperature & Dewpoint traces
+    const validT = levels.filter((l) => l.tempC !== null && l.pressureHpa >= pMin && l.pressureHpa <= 1050);
+    const validTd = levels.filter((l) => l.dewpointC !== null && l.pressureHpa >= pMin && l.pressureHpa <= 1050);
+
+    if (validTd.length > 1) {
+      const polyTd = document.createElementNS(SVG_NS, 'polyline');
+      polyTd.setAttribute('points', validTd.map((l) => `${xForTP(l.dewpointC, l.pressureHpa).toFixed(1)},${yForP(l.pressureHpa).toFixed(1)}`).join(' '));
+      polyTd.setAttribute('fill', 'none'); polyTd.setAttribute('stroke', '#16a34a'); polyTd.setAttribute('stroke-width', '2.4');
+      gridGroup.append(polyTd);
+    }
+    if (validT.length > 1) {
+      const polyT = document.createElementNS(SVG_NS, 'polyline');
+      polyT.setAttribute('points', validT.map((l) => `${xForTP(l.tempC, l.pressureHpa).toFixed(1)},${yForP(l.pressureHpa).toFixed(1)}`).join(' '));
+      polyT.setAttribute('fill', 'none'); polyT.setAttribute('stroke', '#dc2626'); polyT.setAttribute('stroke-width', '2.6');
+      gridGroup.append(polyT);
+    }
+
+    svg.append(gridGroup);
+
+    // Wind barb staff on the right side
+    const staffX = ml + pw + 28;
+    const staffLine = document.createElementNS(SVG_NS, 'line');
+    staffLine.setAttribute('x1', String(staffX)); staffLine.setAttribute('x2', String(staffX));
+    staffLine.setAttribute('y1', String(mt)); staffLine.setAttribute('y2', String(mt + ph));
+    staffLine.setAttribute('stroke', 'var(--border)');
+    svg.append(staffLine);
+
+    let lastBarbY = -999;
+    levels.forEach((l) => {
+      if (l.pressureHpa < pMin || l.windSpeedKt === null || l.windDirDeg === null) return;
+      const y = yForP(l.pressureHpa);
+      if (Math.abs(y - lastBarbY) < 16) return; // thin dense RAOB wind barbs
+      lastBarbY = y;
+
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.setAttribute('transform', `translate(${staffX},${y}) rotate(${l.windDirDeg})`);
+      const dot = document.createElementNS(SVG_NS, 'circle');
+      dot.setAttribute('r', '2'); dot.setAttribute('fill', 'var(--text)');
+      g.append(dot);
+
+      if (l.windSpeedKt >= 3) {
+        const shaft = document.createElementNS(SVG_NS, 'line');
+        shaft.setAttribute('x1', '0'); shaft.setAttribute('y1', '0');
+        shaft.setAttribute('x2', '0'); shaft.setAttribute('y2', '-20');
+        shaft.setAttribute('stroke', 'var(--text)'); shaft.setAttribute('stroke-width', '1.3');
+        g.append(shaft);
+
+        let rem = Math.round(l.windSpeedKt / 5) * 5;
+        let fy = -20;
+        while (rem >= 50) {
+          const flag = document.createElementNS(SVG_NS, 'polygon');
+          flag.setAttribute('points', `0,${fy} 7,${fy + 3} 0,${fy + 6}`);
+          flag.setAttribute('fill', 'var(--text)');
+          g.append(flag);
+          fy += 7; rem -= 50;
+        }
+        while (rem >= 10) {
+          const tick = document.createElementNS(SVG_NS, 'line');
+          tick.setAttribute('x1', '0'); tick.setAttribute('y1', String(fy));
+          tick.setAttribute('x2', '7'); tick.setAttribute('y2', String(fy - 2.5));
+          tick.setAttribute('stroke', 'var(--text)'); tick.setAttribute('stroke-width', '1.3');
+          g.append(tick);
+          fy += 3.5; rem -= 10;
+        }
+        if (rem >= 5) {
+          const half = document.createElementNS(SVG_NS, 'line');
+          half.setAttribute('x1', '0'); half.setAttribute('y1', String(fy));
+          half.setAttribute('x2', '4'); half.setAttribute('y2', String(fy - 1.5));
+          half.setAttribute('stroke', 'var(--text)'); half.setAttribute('stroke-width', '1.3');
+          g.append(half);
+        }
+      }
+      svg.append(g);
+    });
+
+    const tip = el('div', { class: 'mg-tip', hidden: true });
+    const hoverLine = document.createElementNS(SVG_NS, 'line');
+    hoverLine.setAttribute('x1', String(ml)); hoverLine.setAttribute('x2', String(ml + pw));
+    hoverLine.setAttribute('stroke', 'var(--text)'); hoverLine.setAttribute('stroke-opacity', '0.45');
+    hoverLine.setAttribute('stroke-dasharray', '3 3'); hoverLine.style.display = 'none';
+    svg.append(hoverLine);
+
+    const hit = document.createElementNS(SVG_NS, 'rect');
+    hit.setAttribute('x', String(ml)); hit.setAttribute('y', String(mt));
+    hit.setAttribute('width', String(pw)); hit.setAttribute('height', String(ph));
+    hit.setAttribute('fill', 'transparent'); hit.setAttribute('cursor', 'crosshair');
+    svg.append(hit);
+
+    hit.addEventListener('mousemove', (e) => {
+      const rect = svg.getBoundingClientRect();
+      const svgY = ((e.clientY - rect.top) / rect.height) * H;
+      let best = null;
+      let bestD = Infinity;
+      for (const l of levels) {
+        if (l.pressureHpa < pMin) continue;
+        const d = Math.abs(yForP(l.pressureHpa) - svgY);
+        if (d < bestD) { bestD = d; best = l; }
+      }
+      if (!best) return;
+      const ly = yForP(best.pressureHpa);
+      hoverLine.setAttribute('y1', String(ly)); hoverLine.setAttribute('y2', String(ly));
+      hoverLine.style.display = '';
+      tip.replaceChildren(
+        el('div', { class: 'time', text: `${best.pressureHpa} hPa` + (best.heightM !== null ? ` · ${best.heightM} m (${Math.round(best.heightM * 3.28084).toLocaleString()} ft)` : '') }),
+        el('div', { class: 'row' }, el('span', { text: 'Temperature' }), el('b', { style: 'color:#dc2626;', text: best.tempC !== null ? `${best.tempC.toFixed(1)}°C (${Math.round(best.tempC * 9 / 5 + 32)}°F)` : '—' })),
+        el('div', { class: 'row' }, el('span', { text: 'Dewpoint' }), el('b', { style: 'color:#16a34a;', text: best.dewpointC !== null ? `${best.dewpointC.toFixed(1)}°C (${Math.round(best.dewpointC * 9 / 5 + 32)}°F)` : '—' })),
+        el('div', { class: 'row' }, el('span', { text: 'Wind' }), el('b', { text: best.windSpeedKt !== null ? `${String(best.windDirDeg ?? 0).padStart(3, '0')}° @ ${best.windSpeedKt} kt` : '—' })));
+      tip.hidden = false;
+      tip.style.left = `${Math.min(rect.width - 210, Math.max(8, e.clientX - rect.left + 14))}px`;
+      tip.style.top = `${Math.max(8, e.clientY - rect.top - 30)}px`;
+    });
+    hit.addEventListener('mouseleave', () => { hoverLine.style.display = 'none'; tip.hidden = true; });
+
+    container.replaceChildren(svg, tip);
+  }
+
+  function drawHodographSvg(container, levels) {
+    const S = 260, cxH = S / 2, cyH = S / 2, maxKt = 80, rMax = 104;
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${S} ${S}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', '0 to 6 km wind hodograph');
+
+    // Crosshairs
+    [[cxH - rMax, cyH, cxH + rMax, cyH], [cxH, cyH - rMax, cxH, cyH + rMax]].forEach(([x1, y1, x2, y2]) => {
+      const l = document.createElementNS(SVG_NS, 'line');
+      l.setAttribute('x1', String(x1)); l.setAttribute('y1', String(y1));
+      l.setAttribute('x2', String(x2)); l.setAttribute('y2', String(y2));
+      l.setAttribute('stroke', 'var(--border)');
+      svg.append(l);
+    });
+
+    // Speed rings
+    [20, 40, 60, 80].forEach((spd) => {
+      const r = (spd / maxKt) * rMax;
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', String(cxH)); c.setAttribute('cy', String(cyH)); c.setAttribute('r', String(r));
+      c.setAttribute('fill', 'none'); c.setAttribute('stroke', 'var(--border)');
+      if (spd < 80) c.setAttribute('stroke-dasharray', '3 3');
+      svg.append(c);
+      const t = document.createElementNS(SVG_NS, 'text');
+      t.setAttribute('x', String(cxH + 3)); t.setAttribute('y', String(cyH - r + 10));
+      t.textContent = `${spd}kt`;
+      svg.append(t);
+    });
+
+    const title = document.createElementNS(SVG_NS, 'text');
+    title.setAttribute('x', '8'); title.setAttribute('y', '14');
+    title.setAttribute('font-weight', '650');
+    title.textContent = 'Hodograph (kt)';
+    svg.append(title);
+
+    const sfcH = levels[0]?.heightM ?? 0;
+    const pts = levels
+      .filter((l) => l.heightM !== null && l.windSpeedKt !== null && l.windDirDeg !== null && (l.heightM - sfcH) <= 9000)
+      .map((l) => {
+        const rad = (l.windDirDeg * Math.PI) / 180;
+        // Wind vector points TO direction (u = -spd*sin, v = -spd*cos); SVG y is inverted
+        const u = -l.windSpeedKt * Math.sin(rad);
+        const v = -l.windSpeedKt * Math.cos(rad);
+        return {
+          x: cxH + (u / maxKt) * rMax,
+          y: cyH - (v / maxKt) * rMax,
+          agl: l.heightM - sfcH,
+        };
+      });
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const seg = document.createElementNS(SVG_NS, 'line');
+      seg.setAttribute('x1', a.x.toFixed(1)); seg.setAttribute('y1', a.y.toFixed(1));
+      seg.setAttribute('x2', b.x.toFixed(1)); seg.setAttribute('y2', b.y.toFixed(1));
+      const color = a.agl < 1000 ? '#dc2626' : a.agl < 3000 ? '#ea580c' : a.agl < 6000 ? '#16a34a' : '#2563eb';
+      seg.setAttribute('stroke', color); seg.setAttribute('stroke-width', '2.5');
+      seg.setAttribute('stroke-linecap', 'round');
+      svg.append(seg);
+    }
+
+    container.replaceChildren(svg);
+  }
+
 
   // ---------------------------------------------------------------------
   // Saved locations (for the picker and alias autocomplete)
@@ -3675,6 +4193,11 @@
       showDiscussionExplorer();
       return;
     }
+    if (fromHash === 'sounding' || (!fromHash && last === 'sounding')) {
+      renderToolList();
+      showSoundingExplorer();
+      return;
+    }
     const initial = [fromHash, last, 'get_forecast'].find((n) => n && tools.some((t) => t.name === n)) || (tools[0] && tools[0].name);
     renderToolList();
     if (initial) selectTool(initial);
@@ -3685,6 +4208,7 @@
     if (hash === 'climate' && currentView !== 'climate') showClimateExplorer();
     else if (hash === 'meteogram' && currentView !== 'meteogram') showMeteogramExplorer();
     else if (hash === 'discussion' && currentView !== 'discussion') showDiscussionExplorer();
+    else if (hash === 'sounding' && currentView !== 'sounding') showSoundingExplorer();
     else if (tools.some((t) => t.name === hash) && (!current || current.name !== hash)) selectTool(hash);
   });
 
