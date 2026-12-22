@@ -46,6 +46,8 @@ import {
 import { handleGetNomadsForecast } from './handlers/nomadsForecastHandler.js';
 import { handleGetModelComparisonForecast } from './handlers/modelComparisonHandler.js';
 import { handleGetForecastDiscussion } from './handlers/forecastDiscussionHandler.js';
+import { handleGetSounding } from './handlers/soundingHandler.js';
+import { SoundingService } from './services/sounding.js';
 import { withAnalytics, analytics } from './analytics/index.js';
 import { randomUUID } from 'crypto';
 import { logRequestLifecycle } from './utils/requestLogger.js';
@@ -113,6 +115,7 @@ export interface WeatherServices {
   nifcService: NIFCService;
   geocodingService: GeocodingService;
   meteogramService: MeteogramService;
+  soundingService: SoundingService;
 }
 
 export interface WeatherServicesOptions {
@@ -167,6 +170,8 @@ export function createServices(options: WeatherServicesOptions = {}): WeatherSer
     geocodingService: new GeocodingService(),
     // Hourly weather meteogram (NOAA NWS + Open-Meteo multi-model)
     meteogramService,
+    // Atmospheric soundings (Open-Meteo pressure levels + IEM RAOB weather balloons)
+    soundingService: new SoundingService(),
   };
 }
 
@@ -395,6 +400,53 @@ const TOOL_DEFINITIONS = {
           type: 'boolean' as const,
           description: 'Include a plain-English glossary explaining meteorological abbreviations found in the discussion (default: true).',
           default: true
+        }
+      },
+      required: []
+    }
+  },
+
+  get_sounding: {
+    name: 'get_sounding' as const,
+    description: 'Get a vertical atmospheric sounding (Skew-T profile) for any location: temperature, dewpoint, and winds from the surface to 200 hPa, plus CAPE, CIN, LCL, freezing level, lapse rates, 0-6 km wind shear, SRH, PWAT, and plain-English interpretation. Supports both forecasted model soundings (Open-Meteo pressure levels) and observed NWS weather balloons (IEM RAOB).',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        latitude: {
+          type: 'number' as const,
+          description: 'Latitude of the location (-90 to 90). Not required if location_name is provided.',
+          minimum: -90,
+          maximum: 90
+        },
+        longitude: {
+          type: 'number' as const,
+          description: 'Longitude of the location (-180 to 180). Not required if location_name is provided.',
+          minimum: -180,
+          maximum: 180
+        },
+        location_name: {
+          type: 'string' as const,
+          description: 'Name of a saved location (e.g., "home", "cabin"). Use this instead of latitude/longitude.'
+        },
+        source: {
+          type: 'string' as const,
+          enum: ['model', 'observed'],
+          description: 'Sounding source: "model" for forecasted pressure-level profiles (default), or "observed" for the nearest NWS radiosonde/weather balloon.',
+          default: 'model'
+        },
+        model: {
+          type: 'string' as const,
+          enum: ['auto', 'ecmwf', 'gfs', 'hrrr', 'nam', 'icon', 'gem'],
+          description: 'Forecast model when source is "model" (default: "auto").',
+          default: 'auto'
+        },
+        time: {
+          type: 'string' as const,
+          description: 'Optional ISO-8601 timestamp (e.g., "2026-12-22T18:00" for model, or "00Z"/"12Z" UTC timestamp for observed balloon). Defaults to latest/current.'
+        },
+        station: {
+          type: 'string' as const,
+          description: 'Optional 4-letter RAOB station ID (e.g., "KTOP", "KOAX", "KSGF") when source is "observed". Auto-picks nearest station if omitted.'
         }
       },
       required: []
@@ -873,6 +925,7 @@ const TOOL_DEFINITIONS = {
  */
 const SAVED_LOCATION_TOOLS: ReadonlySet<string> = new Set([
   'get_forecast_discussion',
+  'get_sounding',
   'get_current_conditions',
   'get_alerts',
   'get_historical_weather',
@@ -983,6 +1036,11 @@ export function createMcpServer(services: WeatherServices): Server {
         case 'get_forecast_discussion':
           return completeSuccess(await withAnalytics('get_forecast_discussion', async () =>
             handleGetForecastDiscussion(toolArgs, noaaService)
+          ));
+
+        case 'get_sounding':
+          return completeSuccess(await withAnalytics('get_sounding', async () =>
+            handleGetSounding(toolArgs, services.soundingService)
           ));
 
         case 'get_current_conditions':
