@@ -48,6 +48,15 @@ import { handleGetModelComparisonForecast } from './handlers/modelComparisonHand
 import { handleGetForecastDiscussion } from './handlers/forecastDiscussionHandler.js';
 import { handleGetSounding } from './handlers/soundingHandler.js';
 import { SoundingService } from './services/sounding.js';
+import { handleLogForecast, handleVerifyForecasts } from './handlers/forecastJournalHandler.js';
+import { ForecastJournalService } from './services/forecastJournal.js';
+import { handleGetEnsembleForecast } from './handlers/ensembleHandler.js';
+import { EnsembleService } from './services/ensemble.js';
+import { handleGetSurfaceObservations } from './handlers/surfaceObsHandler.js';
+import { SurfaceObsService } from './services/surfaceObs.js';
+import { handleGetSpcOutlooks } from './handlers/spcOutlooksHandler.js';
+import { SpcOutlooksService } from './services/spcOutlooks.js';
+import { handleGetForecastBriefing } from './handlers/forecastBriefingHandler.js';
 import { withAnalytics, analytics } from './analytics/index.js';
 import { randomUUID } from 'crypto';
 import { logRequestLifecycle } from './utils/requestLogger.js';
@@ -116,6 +125,10 @@ export interface WeatherServices {
   geocodingService: GeocodingService;
   meteogramService: MeteogramService;
   soundingService: SoundingService;
+  forecastJournalService: ForecastJournalService;
+  ensembleService: EnsembleService;
+  surfaceObsService: SurfaceObsService;
+  spcService: SpcOutlooksService;
 }
 
 export interface WeatherServicesOptions {
@@ -172,6 +185,14 @@ export function createServices(options: WeatherServicesOptions = {}): WeatherSer
     meteogramService,
     // Atmospheric soundings (Open-Meteo pressure levels + IEM RAOB weather balloons)
     soundingService: new SoundingService(),
+    // Forecast Journal & Local Model Bias Tracker
+    forecastJournalService: new ForecastJournalService({ dataDir, openMeteoService, noaaService }),
+    // Open-Meteo Ensemble API (GEFS / ECMWF ENS plumes)
+    ensembleService: new EnsembleService(),
+    // Regional & Upwind METAR/ASOS surface observations
+    surfaceObsService: new SurfaceObsService(noaaService),
+    // NOAA Storm Prediction Center (SPC) Day 1-3 outlooks
+    spcService: new SpcOutlooksService(),
   };
 }
 
@@ -448,6 +469,100 @@ const TOOL_DEFINITIONS = {
           type: 'string' as const,
           description: 'Optional 4-letter RAOB station ID (e.g., "KTOP", "KOAX", "KSGF") when source is "observed". Auto-picks nearest station if omitted.'
         }
+      },
+      required: []
+    }
+  },
+
+  get_ensemble_forecast: {
+    name: 'get_ensemble_forecast' as const,
+    description: 'Get ensemble forecast spread and uncertainty quantiles (10th, 50th/median, 90th percentiles) plus rain/snow exceedance probabilities from 30-50+ ensemble members (GEFS, ECMWF ENS, ICON-EPS, CMC GEPS). Use this to gauge forecast confidence and see competing scenarios.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        latitude: { type: 'number' as const, description: 'Latitude (-90 to 90). Not required if location_name is provided.', minimum: -90, maximum: 90 },
+        longitude: { type: 'number' as const, description: 'Longitude (-180 to 180). Not required if location_name is provided.', minimum: -180, maximum: 180 },
+        location_name: { type: 'string' as const, description: 'Name of a saved location.' },
+        days: { type: 'number' as const, description: 'Number of forecast days (1-14, default: 7).', minimum: 1, maximum: 14, default: 7 },
+        model: { type: 'string' as const, enum: ['gfs', 'ecmwf', 'icon', 'gem'], description: 'Ensemble suite (default: "gfs").', default: 'gfs' }
+      },
+      required: []
+    }
+  },
+
+  get_surface_observations: {
+    name: 'get_surface_observations' as const,
+    description: 'Get regional METAR/ASOS surface observations around a US location plus an automated upwind air-mass check (comparing temperature and dewpoint ~160 km upwind along the current wind direction to spot approaching fronts).',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        latitude: { type: 'number' as const, description: 'Latitude (-90 to 90). Not required if location_name is provided.', minimum: -90, maximum: 90 },
+        longitude: { type: 'number' as const, description: 'Longitude (-180 to 180). Not required if location_name is provided.', minimum: -180, maximum: 180 },
+        location_name: { type: 'string' as const, description: 'Name of a saved location.' },
+        max_stations: { type: 'number' as const, description: 'Maximum regional stations to return (3-12, default: 8).', minimum: 3, maximum: 12, default: 8 },
+        upwind_distance_km: { type: 'number' as const, description: 'Distance in km for upwind probe (50-350, default: 160).', minimum: 50, maximum: 350, default: 160 }
+      },
+      required: []
+    }
+  },
+
+  get_spc_outlooks: {
+    name: 'get_spc_outlooks' as const,
+    description: 'Get NOAA Storm Prediction Center (SPC) Day 1-3 Convective Outlook risk categories (TSTM, MRGL, SLGT, ENH, MDT, HIGH) for a US location.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        latitude: { type: 'number' as const, description: 'Latitude (-90 to 90). Not required if location_name is provided.', minimum: -90, maximum: 90 },
+        longitude: { type: 'number' as const, description: 'Longitude (-180 to 180). Not required if location_name is provided.', minimum: -180, maximum: 180 },
+        location_name: { type: 'string' as const, description: 'Name of a saved location.' }
+      },
+      required: []
+    }
+  },
+
+  get_forecast_briefing: {
+    name: 'get_forecast_briefing' as const,
+    description: 'Get a top-down Forecaster\'s Morning Briefing for a location: combines local & upwind surface observations, active NWS alerts & SPC outlooks, vertical sounding cues, 3-day ensemble spread, and NWS Area Forecast Discussion key messages.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        latitude: { type: 'number' as const, description: 'Latitude (-90 to 90). Not required if location_name is provided.', minimum: -90, maximum: 90 },
+        longitude: { type: 'number' as const, description: 'Longitude (-180 to 180). Not required if location_name is provided.', minimum: -180, maximum: 180 },
+        location_name: { type: 'string' as const, description: 'Name of a saved location.' }
+      },
+      required: []
+    }
+  },
+
+  log_forecast: {
+    name: 'log_forecast' as const,
+    description: 'Log your own daily forecast (High, Low, Precip, Wind, and reasoning) into your Forecast Journal so you can compare and grade yourself against observations and models (NWS, GFS, ECMWF) later.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        latitude: { type: 'number' as const, description: 'Latitude (-90 to 90). Not required if location_name is provided.', minimum: -90, maximum: 90 },
+        longitude: { type: 'number' as const, description: 'Longitude (-180 to 180). Not required if location_name is provided.', minimum: -180, maximum: 180 },
+        location_name: { type: 'string' as const, description: 'Name of a saved location.' },
+        target_date: { type: 'string' as const, description: 'Target forecast date in YYYY-MM-DD format.' },
+        high_f: { type: 'number' as const, description: 'Your forecasted daily high temperature in °F.' },
+        low_f: { type: 'number' as const, description: 'Your forecasted daily low temperature in °F.' },
+        precip_expected: { type: 'boolean' as const, description: 'Whether you expect measurable precipitation (>=0.01 in).', default: false },
+        precip_in: { type: 'number' as const, description: 'Optional forecasted liquid precipitation amount in inches.' },
+        wind_mph: { type: 'number' as const, description: 'Optional forecasted peak wind speed in mph.' },
+        reasoning: { type: 'string' as const, description: 'Your 1-sentence meteorological reasoning.' },
+        capture_benchmarks: { type: 'boolean' as const, description: 'Automatically record NWS/GFS/ECMWF benchmarks for comparison (default: true).', default: true }
+      },
+      required: ['target_date', 'high_f', 'low_f']
+    }
+  },
+
+  verify_forecasts: {
+    name: 'verify_forecasts' as const,
+    description: 'Grade past logged forecasts in your Forecast Journal against actual observed temperatures/precipitation and display an Accuracy & Local Model Bias Scoreboard (Your Forecast vs NWS vs GFS vs ECMWF).',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        target_date: { type: 'string' as const, description: 'Optional YYYY-MM-DD filter to verify a specific date.' }
       },
       required: []
     }
@@ -926,6 +1041,11 @@ const TOOL_DEFINITIONS = {
 const SAVED_LOCATION_TOOLS: ReadonlySet<string> = new Set([
   'get_forecast_discussion',
   'get_sounding',
+  'get_ensemble_forecast',
+  'get_surface_observations',
+  'get_spc_outlooks',
+  'get_forecast_briefing',
+  'log_forecast',
   'get_current_conditions',
   'get_alerts',
   'get_historical_weather',
@@ -1041,6 +1161,42 @@ export function createMcpServer(services: WeatherServices): Server {
         case 'get_sounding':
           return completeSuccess(await withAnalytics('get_sounding', async () =>
             handleGetSounding(toolArgs, services.soundingService)
+          ));
+
+        case 'get_ensemble_forecast':
+          return completeSuccess(await withAnalytics('get_ensemble_forecast', async () =>
+            handleGetEnsembleForecast(toolArgs, services.ensembleService)
+          ));
+
+        case 'get_surface_observations':
+          return completeSuccess(await withAnalytics('get_surface_observations', async () =>
+            handleGetSurfaceObservations(toolArgs, services.surfaceObsService)
+          ));
+
+        case 'get_spc_outlooks':
+          return completeSuccess(await withAnalytics('get_spc_outlooks', async () =>
+            handleGetSpcOutlooks(toolArgs, services.spcService)
+          ));
+
+        case 'get_forecast_briefing':
+          return completeSuccess(await withAnalytics('get_forecast_briefing', async () =>
+            handleGetForecastBriefing(toolArgs, {
+              noaaService,
+              surfaceObsService: services.surfaceObsService,
+              spcService: services.spcService,
+              soundingService: services.soundingService,
+              ensembleService: services.ensembleService,
+            })
+          ));
+
+        case 'log_forecast':
+          return completeSuccess(await withAnalytics('log_forecast', async () =>
+            handleLogForecast(toolArgs, services.forecastJournalService)
+          ));
+
+        case 'verify_forecasts':
+          return completeSuccess(await withAnalytics('verify_forecasts', async () =>
+            handleVerifyForecasts(args, services.forecastJournalService)
           ));
 
         case 'get_current_conditions':
